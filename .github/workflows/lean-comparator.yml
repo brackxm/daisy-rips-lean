@@ -1,0 +1,57 @@
+name: Lean Comparator
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  comparator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      LEAN_NUM_THREADS: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Free disk space for Lean builds and replay
+        run: |
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          # Remove preinstalled SDKs that the Lean job does not use.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Lean layout and Comparator coverage
+        run: |
+          python3 tools/check_lean_layout.py
+          python3 -B -W error -m unittest discover -s tools -p 'test_check_lean_layout.py'
+      - name: Install kernel-check sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap apparmor-profiles
+          sudo mkdir -p /run/user
+          sandbox_profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == 1 ]]; then
+            sudo install -m 0644 "$sandbox_profile" /etc/apparmor.d/bwrap-userns-restrict
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          bwrap --ro-bind / / --unshare-all --proc /proc --dev /dev -- /bin/true
+      - name: Install the pinned Lean toolchain and Mathlib cache
+        uses: leanprover/lean-action@v1.6.2
+        with:
+          lake-package-directory: lean
+          auto-config: "false"
+          build: "false"
+          use-mathlib-cache: "true"
+          use-github-cache: "false"
+      - name: Compare statements and replay proofs
+        working-directory: lean
+        run: lake comparator
